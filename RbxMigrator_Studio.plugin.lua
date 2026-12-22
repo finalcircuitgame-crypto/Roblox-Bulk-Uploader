@@ -2413,15 +2413,31 @@ local function migrateAssetType(
 
 	local newMapping: Mapping = {}
 
+	-- The live job mapping is the fast path. Also recover from the per-asset
+	-- rows: they are the durable source of truth shown in the helper's job
+	-- report (assetId + newId). This prevents a successful upload from being
+	-- lost to Apply Cache if a status response omits/loses the aggregate map.
+	local function rememberMapping(oldId: any, newId: any)
+		oldId = tostring(oldId or "")
+		newId = tostring(newId or "")
+		if oldId:match("^%d+$") and newId:match("^%d+$") then
+			newMapping[oldId] = newId
+			mappingCache[cacheKey(assetType, oldId)] = newId
+		end
+	end
+
 	if type(job.mapping) == "table" then
 		for oldId, newId in pairs(job.mapping) do
-			if type(oldId) == "string"
-				and type(newId) == "string"
-				and oldId:match("^%d+$")
-				and newId:match("^%d+$")
-			then
-				newMapping[oldId] = newId
-				mappingCache[cacheKey(assetType, oldId)] = newId
+			rememberMapping(oldId, newId)
+		end
+	end
+
+	-- Job assets are keyed by source ID and carry their confirmed newId.
+	-- Only numeric IDs are accepted; queued/failed rows with blank IDs are ignored.
+	if type(job.assets) == "table" then
+		for assetKey, asset in pairs(job.assets) do
+			if type(asset) == "table" then
+				rememberMapping(asset.assetId or assetKey, asset.newId)
 			end
 		end
 	end
