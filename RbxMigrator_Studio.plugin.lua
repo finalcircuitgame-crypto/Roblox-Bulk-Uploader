@@ -2836,7 +2836,7 @@ local function applyCachedMappings()
 			setProgress(1)
 			updateSelectionPreview()
 			if totalCachedIds == 0 then
-				setStatus("Nothing to apply", "No cached mappings matched this selection. Check enabled asset types or migrate assets first.", true)
+				setStatus("Nothing to apply", "No original source IDs remain in this selection. If you just migrated this same model, it is already updated; select another copy that still has the old IDs to apply the cache.", true)
 			elseif totalReplaced == 0 then
 				setStatus("Cache found, but nothing changed", ("%d cached IDs matched; no references could be replaced. Check the report for details."):format(totalCachedIds), true)
 			else
