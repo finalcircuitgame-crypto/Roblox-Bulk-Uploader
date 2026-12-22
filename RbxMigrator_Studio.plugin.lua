@@ -53,7 +53,7 @@ local PORT_SETTING = "TowerAnimationMigrator.Port"
 local LAST_REPORT_SETTING = "TowerAnimationMigrator.LastReport"
 
 -- Roblox caps the Text property at 200,000 characters; keep reports under that.
-local MAX_REPORT_CHARS = 180000
+local MAX_REPORT_CHARS = 150000
 
 local port = plugin:GetSetting(PORT_SETTING)
 
