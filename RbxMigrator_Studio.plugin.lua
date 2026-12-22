@@ -16,7 +16,7 @@
 --
 -- IMPORTANT:
 --   The desktop helper must be running.
---   Studio may ask once for permission to access http://127.0.0.1:<port>.
+--   Studio may ask once for permission to access http://localhost:<port>.
 
 assert(plugin, "This script must run as a Roblox Studio plugin.")
 
@@ -63,7 +63,7 @@ if type(port) ~= "number" or port < 1 or port > 65535 then
 end
 
 local function baseUrl(): string
-	return "http://127.0.0.1:" .. tostring(port)
+	return "http://localhost:" .. tostring(port)
 end
 
 ----------------------------------------------------------------
