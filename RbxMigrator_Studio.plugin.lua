@@ -1934,7 +1934,7 @@ end
 -- Replacement / undo
 ----------------------------------------------------------------
 
-local function applyMapping(root: Instance, assetType: string, mapping: Mapping): (number, {[string]: number})
+local function applyMapping(root: Instance, assetType: string, mapping: Mapping, preScannedReferences: {AssetManifestEntry}?, preScannedObjects: {Instance}?): (number, {[string]: number})
 	local replaced = 0
 	local counts: {[string]: number} = {}
 	local function record(oldId: string)
@@ -1942,9 +1942,12 @@ local function applyMapping(root: Instance, assetType: string, mapping: Mapping)
 		replaced += 1
 	end
 	pcall(function() ChangeHistoryService:SetWaypoint("Before Tower Asset Migration - " .. assetType) end)
-	local objects = instancesIncludingRoot(root)
+	local objects = preScannedObjects or instancesIncludingRoot(root)
 	local safeNativeIds: {[string]: boolean} = {}
-	local resolvedReferences = scanAllReferences(root, objects)
+	-- Reuse the caller's inventory. Re-scanning the entire selection here made
+	-- Apply Cache scan the same scripts multiple times and was the main source
+	-- of its long, confusing "nothing happened" workflow.
+	local resolvedReferences = preScannedReferences or scanAllReferences(root, objects)
 	for _, item in ipairs(resolvedReferences) do
 		if item.assetType == assetType and item.supported then
 			safeNativeIds[item.assetId] = true
@@ -2738,92 +2741,102 @@ end
 
 local function applyCachedMappings()
 	if busy or migrationPreflight then return end
+	if RunService:IsRunning() then
+		setStatus("Stop playtest first", "Apply Cache runs in Studio edit mode.", true)
+		return
+	end
+
 	local root = currentSelection()
-	local scanEntries: {AssetManifestEntry}? = nil
-	if root then
-		local generation = selectionScanGeneration
-		local scanObjects = instancesIncludingRoot(root)
-		setStatus("Validating cache preview", "Checking the selected folder in cooperative batches.")
-		local scanOk, freshEntries, scanSources, fingerprint = pcall(function()
-			local entries, sources = scanAllReferences(root, scanObjects, generation)
-			local signature = previewFingerprint(root, scanObjects, entries, sources, generation)
-			return entries, sources, signature
-		end)
-		if not scanOk then
-			if freshEntries == SCAN_CANCELLED then
-				setStatus("Selection changed", "Cache application was cancelled because the selected folder changed.")
-				return
-			end
-			setStatus("Validation failed", tostring(freshEntries), true)
-			return
-		end
-		if generation ~= selectionScanGeneration or currentSelection() ~= root then
-			setStatus("Selection changed", "Cache application was cancelled because the selected folder changed.")
-			return
-		end
-		scanEntries = freshEntries
-		if previewRoot ~= root or previewSignature ~= fingerprint then
-			previewSelected()
-			setStatus("Review dry run before applying cache", "Preview updated. Read the plan, then click Apply Cache again to confirm.")
-			return
-		end
-	end
-	previewSignature = nil
 	if not root then
-		setStatus(
-			"Select one item",
-			"Select exactly one folder, model, or asset to continue.",
-			true
-		)
+		setStatus("Select one item", "Select exactly one folder, model, or asset to apply cached mappings.", true)
 		return
 	end
 
-	local totalReplaced = 0
-	local totalMissing = 0
-	local usedAny = false
+	-- Apply Cache is an action, not a dry-run wizard. Build one inventory,
+	-- apply every enabled cached mapping from that inventory, and report the
+	-- actual result. No preview confirmation or second click is required.
+	setBusy(true)
+	setProgress(0.05)
+	setStatus("Scanning once", "Finding cached asset IDs in " .. root.Name .. ". This may take a moment for large selections.")
 
-	for _, assetType in ipairs(ASSET_TYPE_ORDER) do
-		if not enabledAssetTypes[assetType] then
-			continue
-		end
+	task.spawn(function()
+		local success, failure = pcall(function()
+			local generation = selectionScanGeneration
+			local objects = instancesIncludingRoot(root)
+			local entries = scanAllReferences(root, objects, generation)
+			if generation ~= selectionScanGeneration or currentSelection() ~= root then
+				error(SCAN_CANCELLED, 0)
+			end
 
-		local manifest = makeManifest(root, assetType, scanEntries)
-		local ids = uniqueIds(manifest)
-		local mapping: Mapping = {}
+			local totalReplaced = 0
+			local totalMissing = 0
+			local totalCachedIds = 0
+			local appliedTypes = 0
+			local reportLines = {
+				"APPLY CACHE — RESULTS",
+				"====================",
+				"Selection: " .. root:GetFullName(),
+				"",
+			}
 
-		for id in pairs(ids) do
-			if cachedNewId(assetType, id) then
-				mapping[id] = cachedNewId(assetType, id) :: string
+			for typeIndex, assetType in ipairs(ASSET_TYPE_ORDER) do
+				if enabledAssetTypes[assetType] then
+					local manifest = makeManifest(root, assetType, entries)
+					local ids = uniqueIds(manifest)
+					local mapping: Mapping = {}
+					for id in pairs(ids) do
+						local replacement = cachedNewId(assetType, id)
+						if replacement then
+							mapping[id] = replacement
+						else
+							totalMissing += 1
+						end
+					end
+
+					local cachedForType = countDictionary(mapping)
+					if cachedForType > 0 then
+						setStatus("Applying cached " .. string.lower(ASSET_TYPE_LABELS[assetType] or assetType),
+							("Applying %d cached ID mapping(s)..."):format(cachedForType))
+						local replaced = applyMapping(root, assetType, mapping, entries, objects)
+						totalReplaced += replaced
+						totalCachedIds += cachedForType
+						appliedTypes += 1
+						table.insert(reportLines, ("%s: %d cached IDs, %d references replaced"):format(
+							ASSET_TYPE_LABELS[assetType] or assetType, cachedForType, replaced))
+					end
+				end
+				setProgress(0.15 + 0.8 * (typeIndex / #ASSET_TYPE_ORDER))
+			end
+
+			table.insert(reportLines, "")
+			table.insert(reportLines, ("Total references replaced: %d"):format(totalReplaced))
+			table.insert(reportLines, ("Cached unique IDs used: %d"):format(totalCachedIds))
+			table.insert(reportLines, ("Unique IDs without a cache mapping: %d"):format(totalMissing))
+			if totalCachedIds == 0 then
+				table.insert(reportLines, "")
+				table.insert(reportLines, "No matching cached mappings were found for the enabled asset types.")
+			end
+			setReport(table.concat(reportLines, "\n"))
+			setProgress(1)
+			updateSelectionPreview()
+			if totalCachedIds == 0 then
+				setStatus("Nothing to apply", "No cached mappings matched this selection. Check enabled asset types or migrate assets first.", true)
+			elseif totalReplaced == 0 then
+				setStatus("Cache found, but nothing changed", ("%d cached IDs matched; no references could be replaced. Check the report for details."):format(totalCachedIds), true)
+			else
+				setStatus("Cache applied", ("%d references replaced using %d cached IDs. No upload or dry-run step was needed."):format(totalReplaced, totalCachedIds))
+			end
+		end)
+
+		if not success then
+			if tostring(failure) == SCAN_CANCELLED then
+				setStatus("Apply cancelled", "The selection changed while it was being scanned.")
+			else
+				setStatus("Apply Cache failed", tostring(failure), true)
 			end
 		end
-
-		if next(mapping) ~= nil then
-			usedAny = true
-			local replaced = applyMapping(root, assetType, mapping)
-			totalReplaced += replaced
-		end
-
-		totalMissing += countDictionary(ids) - countDictionary(mapping)
-	end
-
-	if not usedAny then
-		setStatus(
-			"No cached mappings",
-			"The enabled asset types do not contain IDs stored in the plugin cache.",
-			true
-		)
-		return
-	end
-
-	setProgress(1)
-	setStatus(
-		"Cached mappings applied",
-		("%d reference(s) replaced. %d unique source ID(s) were not cached."):format(
-			totalReplaced,
-			totalMissing
-		)
-	)
-	updateSelectionPreview()
+		setBusy(false)
+	end)
 end
 
 local function clearCache()
